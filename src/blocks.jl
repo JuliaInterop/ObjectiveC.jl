@@ -31,12 +31,18 @@ end
 
 # NSBlocks are untracked by the Julia GC, so we need to manually root the Julia objects
 const julia_block_roots = Dict{NSBlock,JuliaBlock}()
+# The copy and dispose helpers run on whichever thread copies or releases the block, which
+# may be a foreign (e.g. GCD) thread, so every access to the roots goes through this lock.
+# A spin lock, because those helpers must not yield.
+const julia_block_roots_lock = Threads.SpinLock()
 function julia_block_copy(_dst, _src)
     dst_nsblock = NSBlock(reinterpret(id{NSBlock}, _dst))
     src_nsblock = NSBlock(reinterpret(id{NSBlock}, _src))
 
-    @assert haskey(julia_block_roots, src_nsblock)
-    julia_block_roots[dst_nsblock] = julia_block_roots[src_nsblock]
+    @lock julia_block_roots_lock begin
+        @assert haskey(julia_block_roots, src_nsblock)
+        julia_block_roots[dst_nsblock] = julia_block_roots[src_nsblock]
+    end
 
     return
 end
@@ -44,8 +50,10 @@ function julia_block_dispose(_block)
     block = unsafe_load(_block)
     nsblock = NSBlock(reinterpret(id{NSBlock}, _block))
 
-    @assert haskey(julia_block_roots, nsblock)
-    delete!(julia_block_roots, nsblock)
+    @lock julia_block_roots_lock begin
+        @assert haskey(julia_block_roots, nsblock)
+        delete!(julia_block_roots, nsblock)
+    end
 
     return
 end
@@ -60,15 +68,16 @@ function Foundation.NSBlock(block::JuliaBlock)
 
         # root the temporary Julia object so that the copy handler can find it
         src_nsblock = NSBlock(nsblock_ptr)
-        julia_block_roots[src_nsblock] = block
+        @lock julia_block_roots_lock julia_block_roots[src_nsblock] = block
+        # not under the lock: the copy runs `julia_block_copy`, which takes it
         dst_nsblock = NSBlock(copy(src_nsblock))
-        delete!(julia_block_roots, src_nsblock)
+        @lock julia_block_roots_lock delete!(julia_block_roots, src_nsblock)
         dst_nsblock
     end
 
     # XXX: who is responsible for releasing this block; the user?
 
-    julia_block_roots[nsblock] = block
+    @lock julia_block_roots_lock julia_block_roots[nsblock] = block
     return nsblock
 end
 
