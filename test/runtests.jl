@@ -7,6 +7,18 @@ using Test
     @test ObjectiveC.is_macos(ObjectiveC.macos_version())
 end
 
+@testset "frameworks loaded" begin
+    # Julia no longer links CoreFoundation (JuliaLang/julia#65577), so ObjectiveC.jl must
+    # load the frameworks it wraps itself. Check in a fresh process, because anything else
+    # in this test run may already have loaded them.
+    script = """
+        using ObjectiveC
+        @assert ccall(:objc_getClass, Ptr{Cvoid}, (Cstring,), "NSString") != C_NULL
+        @assert cglobal(:CFStringGetLength) != C_NULL
+        """
+    @test success(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`)
+end
+
 # Availability
 @objcwrapper availability = macos(v"1000") TestWrapperNoIntro1 <: Object
 @objcwrapper availability = macos(introduced = v"1000") TestWrapperNoIntro2 <: Object

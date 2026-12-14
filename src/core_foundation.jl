@@ -297,4 +297,8 @@ function post_notification!(center::CFNotificationCenter, name;
     )::Cvoid
 end
 
+function __init__()
+    Sys.isapple() && Libc.Libdl.dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+end
+
 end
