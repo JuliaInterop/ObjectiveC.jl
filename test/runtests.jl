@@ -845,6 +845,8 @@ end
     @test reinterpret(NSString, arr2[1]) == "Hello"
     @test reinterpret(NSString, arr2[2]) == "World"
     @test Vector{NSString}(arr2) == arr1
+    @test convert(Vector{NSString}, arr2) == arr1
+    @test_throws MethodError convert(Vector{UInt}, arr2)
 
     # converted elements are owned, so they outlive the array
     obj = @objc [NSObject new]::TestManagedNSObject
@@ -869,6 +871,8 @@ end
     @test reinterpret(NSString, dict2[str1]) == "World"
     @test_throws KeyError dict2[str2]
     @test Dict{NSString,NSString}(dict2) == dict1
+    @test convert(Dict{NSString,NSString}, dict2) == dict1
+    @test_throws MethodError convert(Dict{UInt,UInt}, dict2)
 end
 
 @testset "NSError" begin
