@@ -828,7 +828,7 @@ end
 end
 
 @testset "NSHost" begin
-    @test startswith(gethostname(), hostname())
+    @test hostname() == readchomp(`scutil --get ComputerName`)
 end
 
 @testset "NSBundle" begin
