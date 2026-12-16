@@ -27,8 +27,8 @@ include("tracing.jl")
 
 # API wrappers
 include("version.jl")
-include("foundation.jl")
 include("core_foundation.jl")
+include("foundation.jl")
 include("dispatch.jl")
 include("os.jl")
 export Foundation, CoreFoundation, Dispatch, OS

@@ -685,4 +685,9 @@ end
 
 NSProcessInfo() = @objc [NSProcessInfo processInfo]::NSProcessInfo
 
+function __init__()
+    # the package can be loaded on other platforms, e.g., by packages that depend on it
+    Sys.isapple() && load_framework("Foundation")
+end
+
 end
