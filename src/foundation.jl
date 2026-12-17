@@ -454,10 +454,13 @@ container_element(::Type{T}, ptr::id) where {T} =
     ObjectiveC.is_managed_wrapper(T) ? retain(T, reinterpret(id{T}, ptr)) : reinterpret(T, ptr)
 
 # conversion to typed Julia array
-function Base.convert(::Type{Vector{T}}, arr::NSArray) where {T}
+function Vector{T}(arr::NSArray) where {T}
     GC.@preserve arr [container_element(T, arr[i]) for i in 1:length(arr)]
 end
-Vector{T}(arr::NSArray) where {T} = convert(Vector{T}, arr)
+# implicit conversion is limited to object elements: other element types reinterpret the
+# object pointers, and a method for every `T` would invalidate all compiled code that
+# calls `convert(Vector{X}, ::Any)`, such as stores into an `IdDict` with vector values.
+Base.convert(::Type{Vector{T}}, arr::NSArray) where {T<:Union{Object,id}} = Vector{T}(arr)
 
 
 export NSDictionary
@@ -493,10 +496,10 @@ function Base.getindex(dict::NSDictionary, key::Object)
 end
 
 # conversion to typed Julia dictionary
-function Base.convert(::Type{Dict{K,V}}, dict::NSDictionary) where {K,V}
+Dict{K,V}(dict::NSDictionary) where {K,V} =
     Dict{K,V}(zip(Vector{K}(keys(dict)), Vector{V}(values(dict))))
-end
-Dict{K,V}(dict::NSDictionary) where {K,V} = convert(Dict{K,V}, dict)
+Base.convert(::Type{Dict{K,V}}, dict::NSDictionary) where {K<:Union{Object,id},V<:Union{Object,id}} =
+    Dict{K,V}(dict)
 
 
 export NSError
