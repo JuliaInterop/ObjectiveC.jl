@@ -345,6 +345,32 @@ end
             val[] == 1 || error("val[] = $(val[])")
         end()
     end
+
+    @testset "dispose on foreign threads" begin
+        noop() = nothing
+        before = length(ObjectiveC.julia_block_roots)
+
+        # the last reference to each block is dropped on a libdispatch worker, so its dispose
+        # helper runs there, while this task keeps creating and disposing blocks of its own
+        queue = ccall(:dispatch_get_global_queue, Ptr{Cvoid}, (Clong, Culong), 0, 0)
+        objc_release = cglobal(:objc_release)
+        for _ in 1:100
+            group = ccall(:dispatch_group_create, Ptr{Cvoid}, ())
+            for _ in 1:2000
+                block = @objcblock(noop, Nothing, ())
+                ccall(:dispatch_group_async_f, Cvoid,
+                      (Ptr{Cvoid}, Ptr{Cvoid}, id{Foundation.NSBlock}, Ptr{Cvoid}),
+                      group, queue, block, objc_release)
+            end
+            # poll rather than block, so that this task stays at a GC safepoint
+            while ccall(:dispatch_group_wait, Clong, (Ptr{Cvoid}, UInt64), group, 0) != 0
+                Foundation.release(@objcblock(noop, Nothing, ()))
+                yield()
+            end
+            ccall(:dispatch_release, Cvoid, (Ptr{Cvoid},), group)
+        end
+        @test length(ObjectiveC.julia_block_roots) == before
+    end
 end
 
 # Polymorphic methods declared at top level: they should dispatch on
