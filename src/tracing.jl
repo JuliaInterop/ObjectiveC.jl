@@ -38,6 +38,14 @@ const tracing = @load_preference("tracing", false)::Bool
 # recompilation. This trades a tiny always-present cost for instant, invalidation-free
 # toggling. See the message-send codegen in `syntax.jl`.
 
+# Calls a tracing callback. A subscriber holds a C function pointer to this method,
+# specialized on the type of its callback, so that the hook calls it statically (as needed
+# for `juliac --trim`) without compiling anything per callback into every `@objc` call.
+function tracing_invoke(callback, class::Symbol, sel::Symbol, t0::UInt64, t1::UInt64)
+    callback(class, sel, t0, t1)
+    return
+end
+
 # The active subscriber token, read once at every `@objc` call. `C_NULL` means tracing is
 # disabled. We keep retired wrappers rooted for the session: a call site may have loaded a
 # wrapper immediately before entering the GC-safe `objc_msgSend`, and another thread may
@@ -45,9 +53,13 @@ const tracing = @load_preference("tracing", false)::Bool
 # cleared) avoids adding rooting overhead to every traced message send.
 mutable struct TracingSubscriber
     callback::Any
+    invoke::Ptr{Cvoid}
     retired::Bool
 end
-TracingSubscriber(callback) = TracingSubscriber(callback, false)
+function TracingSubscriber(callback::F) where {F}
+    invoke = @cfunction(tracing_invoke, Cvoid, (Ref{F}, Symbol, Symbol, UInt64, UInt64))
+    return TracingSubscriber(callback, invoke, false)
+end
 
 const tracing_subscriber = Ref{Ptr{Cvoid}}(C_NULL)
 const active_tracing_subscriber = Ref{Union{Nothing,TracingSubscriber}}(nothing)
@@ -109,7 +121,8 @@ end
     @inbounds if tid <= length(tracing_guard) && !tracing_guard[tid]
         tracing_guard[tid] = true
         try
-            callback(class, sel, t0, t1)
+            ccall(sub.invoke, Cvoid, (Any, Symbol, Symbol, UInt64, UInt64),
+                  callback, class, sel, t0, t1)
         catch err
             # a faulty callback must never take down the traced program; disable and report
             lock(tracing_subscriber_lock) do
@@ -143,7 +156,8 @@ guard (so it may itself issue `@objc` calls; those are not traced). Keep it chea
 accumulate into a preallocated structure and defer expensive processing until after
 `tracing_unsubscribe`. A callback that throws is removed and the error reported.
 """
-function tracing_subscribe(@nospecialize(callback))
+# `F` forces specialization, which Julia skips for functions that are only passed on
+function tracing_subscribe(callback::F) where {F}
     lock(tracing_subscriber_lock) do
         active_tracing_subscriber[] === nothing ||
             error("ObjectiveC.jl already has a tracing subscriber; call `tracing_unsubscribe()` first.")
