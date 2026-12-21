@@ -64,7 +64,9 @@ who need to wrap release-time behavior should extend `release(obj::T)` and call
 `checked_release(obj)` from that method.
 """
 function checked_release(@nospecialize(obj::Object))
-    (@atomicswap :acquire_release obj.owned = false) || return nothing
+    # not `@atomicswap`, which converts the value to the field type, a dynamic call when
+    # the type of `obj` is not known
+    Core.swapfield!(obj, :owned, false, :acquire_release)::Bool || return nothing
     unsafe_release(obj)
     return nothing
 end

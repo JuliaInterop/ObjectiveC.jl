@@ -12,16 +12,20 @@ export @objc, @objcwrapper, @objcproperties, @objcblock, Out
 # returning all of them, instead of a method per trait, because every method a package
 # defines adds to the time it takes to load that package. Code should use the functions
 # below, which can also be overridden for individual classes.
-objc_traits(::Type) = (parent=nothing, managed=false, unavailable=nothing, comparison=false)
+objc_traits(::Type) = (parent=nothing, unavailable=nothing, comparison=false)
 
 # `objc_parent` walks the wrapper hierarchy for `@objcproperties`'s property
 # chain (which inherits ancestors' getters/setters).
 objc_parent(T::Type{<:Object}) = objc_traits(T).parent
 
 # `managed=true` wrappers participate in explicit ownership helpers and in
-# ARC-style `@objc` managed returns. Keep this as a trait instead of deriving
-# from mutability so the ownership contract has one source of truth.
-is_managed_wrapper(T::Type) = objc_traits(T).managed
+# ARC-style `@objc` managed returns. `@objcwrapper` makes them mutable with an `owned::Bool`
+# field, which `checked_release` relies on and the default derives the trait from instead
+# of `objc_traits`. That way, the trait of a wrapper whose type is only known at run time,
+# as in the finalizer `release`, is known without a dynamic call (which `juliac --trim`
+# rejects).
+is_managed_wrapper(T::Type) =
+    T isa DataType && ismutabletype(T) && hasfield(T, :owned) && fieldtype(T, :owned) === Bool
 
 # wrappers for unavailable classes throw when constructed; `@objc` checks this before
 # pushing an autorelease pool, as wrapping the result happens while the pool is active.
@@ -792,7 +796,7 @@ macro objcwrapper(ex...)
         # per-class definition needed.
 
         $ObjectiveC.objc_traits(::Type{$name}) =
-            (parent=$super, managed=$managed,
+            (parent=$super,
              unavailable=$(is_available(availability) ? nothing : availability),
              comparison=$comparison)
     end
