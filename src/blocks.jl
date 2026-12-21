@@ -18,7 +18,10 @@ struct JuliaBlockDescriptor
     dispose_helper::Ptr{Cvoid}
 end
 
-struct JuliaBlock
+# `F` is the type of the callable, so that the trampoline can call it statically. It is not
+# the type of the `lambda` field, which keeps the layout (and the descriptor) the same for
+# every callable.
+struct JuliaBlock{F}
     isa::Ptr{Cvoid}
     flags::Cint
     reserved::Cint
@@ -26,11 +29,13 @@ struct JuliaBlock
     descriptor::Ptr{JuliaBlockDescriptor}
 
     # custom fields
-    lambda::Function
+    lambda::Any
 end
 
-# NSBlocks are untracked by the Julia GC, so we need to manually root the Julia objects
-const julia_block_roots = Dict{NSBlock,JuliaBlock}()
+# NSBlocks are untracked by the Julia GC, so we need to manually root the Julia objects.
+# the values are `JuliaBlock`s, but with the `UnionAll` as value type, copying a root makes
+# a dynamic call to `setindex!`.
+const julia_block_roots = Dict{NSBlock,Any}()
 # The copy and dispose helpers run on whichever thread copies or releases the block, which
 # may be a foreign (e.g. GCD) thread, so every access to the roots goes through this lock.
 # A spin lock, because those helpers must not yield.
@@ -47,7 +52,6 @@ function julia_block_copy(_dst, _src)
     return
 end
 function julia_block_dispose(_block)
-    block = unsafe_load(_block)
     nsblock = NSBlock(reinterpret(id{NSBlock}, _block))
 
     @lock julia_block_roots_lock begin
@@ -84,32 +88,37 @@ end
 # descriptor and block creation
 const julia_block_descriptor = Ref{JuliaBlockDescriptor}()
 const julia_block_descriptor_initialized = Ref{Bool}(false)
-function JuliaBlock(trampoline, callable)
+function JuliaBlock(trampoline, callable::F) where {F}
     # lazily create a descriptor (these sometimes don't precompile properly)
     if !julia_block_descriptor_initialized[]
         # simple cfunctions, so don't need to be rooted
-        copy_cb = @cfunction(julia_block_copy, Nothing, (Ptr{JuliaBlock}, Ptr{JuliaBlock}))
-        dispose_cb = @cfunction(julia_block_dispose, Nothing, (Ptr{JuliaBlock},))
+        copy_cb = @cfunction(julia_block_copy, Nothing, (Ptr{Cvoid}, Ptr{Cvoid}))
+        dispose_cb = @cfunction(julia_block_dispose, Nothing, (Ptr{Cvoid},))
 
-        julia_block_descriptor[] = JuliaBlockDescriptor(0, sizeof(JuliaBlock),
+        julia_block_descriptor[] = JuliaBlockDescriptor(0, sizeof(JuliaBlock{Nothing}),
                                                         copy_cb, dispose_cb)
         julia_block_descriptor_initialized[] = true
     end
 
     # set-up the block data structures
     desc_ptr = Base.unsafe_convert(Ptr{Cvoid}, julia_block_descriptor)
-    block = JuliaBlock(Foundation.NSConcreteStackBlock(), Foundation.BLOCK_HAS_COPY_DISPOSE,
-                       0, trampoline, desc_ptr, callable)
+    block = JuliaBlock{F}(Foundation.NSConcreteStackBlock(), Foundation.BLOCK_HAS_COPY_DISPOSE,
+                          0, trampoline, desc_ptr, callable)
 
     return block
 end
 
-function julia_block_trampoline(_block, args...)
+function julia_block_trampoline(_block::Ptr{JuliaBlock{F}}, args...) where {F}
     block = unsafe_load(_block)
-    nsblock = NSBlock(reinterpret(id{NSBlock}, _block))
+    (block.lambda::F)(args...)
+end
 
-    # call the user lambda
-    block.lambda(args...)
+# a trampoline that forwards all args to a callable of type `F`, which it calls statically.
+# this is a simple cfunction, so doesn't need to be rooted.
+@generated function julia_block_cfunction(::F, ::Type{R}, ::Type{A}) where {F,R,A<:Tuple}
+    quote
+        @cfunction(julia_block_trampoline, $R, (Ptr{JuliaBlock{$F}}, $(A.parameters...)))
+    end
 end
 
 """
@@ -139,16 +148,16 @@ Also see: [`@cfunction`](@ref), [`@objcasyncblock`](@ref)
 """
 macro objcblock(callable, rettyp, argtyps)
     quote
-        # create a trampoline to forward all args to the user-provided callable.
-        # this is a simple cfunction, so doesn't need to be rooted.
-        trampoline = @cfunction($julia_block_trampoline, $(esc(rettyp)),
-                                (Ptr{JuliaBlock}, $(esc(argtyps))...))
+        let callable = $(esc(callable))
+            trampoline = julia_block_cfunction(callable, $(esc(rettyp)),
+                                               Tuple{$(esc(argtyps))...})
 
-        # create an Objective-C block on the stack that wraps the trampoline
-        block = JuliaBlock(trampoline, $(esc(callable)))
+            # create an Objective-C block on the stack that wraps the trampoline
+            block = JuliaBlock(trampoline, callable)
 
-        # convert it to an untracked NSObject on the heap
-        NSBlock(block)
+            # convert it to an untracked NSObject on the heap
+            NSBlock(block)
+        end
     end
 end
 
