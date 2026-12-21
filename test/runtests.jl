@@ -1385,6 +1385,14 @@ end
         ObjectiveC.tracing_unsubscribe()
     end
     @test length(reentrant_events) == 1
+
+    # a callback that throws is removed, and the error reported
+    @test_logs (:error, r"tracing callback failed") match_mode=:any begin
+        ObjectiveC.tracing_subscribe((class, selector, t0, t1) -> error("faulty callback"))
+        String(NSString())
+    end
+    @test ObjectiveC.tracing_subscribe(callback) === callback
+    ObjectiveC.tracing_unsubscribe()
 end
 
 @testset "tracing" begin

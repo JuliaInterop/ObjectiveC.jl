@@ -1,0 +1,9 @@
+name = "TrimTest"
+uuid = "8d3c1f0e-6b2a-4c5e-9f7d-1a4e2b3c5d60"
+version = "0.1.0"
+
+[deps]
+ObjectiveC = "e86c9b32-1129-44ac-8ea0-90d5bb39ded9"
+
+[sources]
+ObjectiveC = {path = "../.."}

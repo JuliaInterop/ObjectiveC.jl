@@ -24,3 +24,39 @@ jobs:
       - uses: codecov/codecov-action@v7
         with:
           files: lcov.info
+
+  trim:
+    # check that applications that use ObjectiveC.jl can be compiled into trimmed
+    # executables (see test/trim)
+    name: Trimming - Julia ${{ matrix.version }} - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # trimmed executables crash when running `@nospecialize` finalizers on Julia 1.14+
+    # (JuliaLang/julia#65916)
+    continue-on-error: ${{ matrix.version == 'pre' || matrix.version == 'nightly' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.12', '1', 'pre', 'nightly']
+        os: ['macos-26', 'macos-26-intel']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v3
+      - name: Install JuliaC
+        # JuliaC 0.3.14 cannot bundle on Julia 1.14+ with PackageCompiler 2.4.6+; remove the
+        # PackageCompiler pin once a JuliaC release includes JuliaLang/JuliaC.jl#224
+        run: |
+          julia --project="$RUNNER_TEMP/juliac" -e '
+            using Pkg
+            Pkg.add("JuliaC")
+            Pkg.add(name="PackageCompiler", version="2.4.5")'
+      - name: Build the executable
+        run: |
+          julia --project="$RUNNER_TEMP/juliac" -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+            --output-exe trimtest --bundle "$RUNNER_TEMP/build" --trim=safe --experimental \
+            test/trim
+      - name: Run the executable
+        run: "$RUNNER_TEMP/build/bin/trimtest"
